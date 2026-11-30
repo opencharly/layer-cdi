@@ -256,6 +256,16 @@ Measured with the real `immich-cdi` image under `--userns=keep-id --user 1000`:
   secret is part of the deploy, not an afterthought;
 - supervisor `RUNNING` is not readiness: the port binds only after the DB migration.
 
+**Sharing and the volume contract (D-VOL-1/D-VOL-2).** A pod's durable paths are declared by the
+LAYER, not the deploy: the candy declares each volume's `path` and its `sharing`, while the deploy
+chooses only the backing (`type: volume|bind|encrypted`) and the `host` — a `path:` in a deploy's
+`volume:` list is a schema error. Model and download caches (an `HF_HOME` store, `models`, `cache`)
+are `sharing: shared`: one store per image box, so a sibling deployment of the same image re-uses
+the bytes instead of fetching them again. Every single-writer directory stays EXCLUSIVE — `PGDATA`
+above all, and a media library: two servers writing one PostgreSQL data directory corrupt it.
+Encryption is a local backing decision and is orthogonal to sharing — an `encrypted` volume may be
+shared or exclusive, and the sharing never changes the cipher path.
+
 **The migration trap, measured:** the old `userns=host` + `User=0:0` shape leaves `PGDATA` owned by
 an **unmapped subuid** (`100967:100967`) because the entrypoint re-execs as the `postgres` user, and
 postgres then goes FATAL. A later keep-id deploy (uid 1000) cannot read that data. Any host volume
