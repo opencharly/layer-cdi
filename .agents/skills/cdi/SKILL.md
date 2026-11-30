@@ -239,9 +239,10 @@ The rule:
 
 ## Bind mounts and XDG paths — the real shape
 
-A GPU pod's durable data is host binds (or named volumes) on the paths the **image declares in its
-environment**, and the mechanism that makes them work is the container user being the host owner.
-Measured with the real `immich-cdi` image under `--userns=keep-id --user 1000`:
+A GPU pod's durable data is placed by the volume contract: the LAYER declares each path and its
+sharing, and the deploy chooses the backing — a host bind or a named volume — on the path the image
+declares in its **environment**. The mechanism that makes either work is the container user being
+the host owner. Measured with the real `immich-cdi` image under `--userns=keep-id --user 1000`:
 
 - the image declares `HF_HOME=/home/user/.immich/models`,
   `IMMICH_MEDIA_LOCATION=/home/user/.immich/library`, `PGDATA=/home/user/.postgresql/data` and
