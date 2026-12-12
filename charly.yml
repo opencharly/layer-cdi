@@ -14,19 +14,15 @@ cdi:
             (libnvidia-ml.so.620.70.06) stays visible next to them, so `libnvidia-ml.so.1` resolves
             to the baked one. `nvidia-smi` then exits 18 with "Driver/library version mismatch", and
             every consumer that estimates free memory through NVML — ollama among them — silently
-            degrades to CPU while answering normally. Measured on CachyOS, October 2026:
-            host module 615.78.08 against a baked userspace 620.70.06, ollama offloading 0/29
-            layers. opencharly/layer-cuda#21.
+            degrades to CPU while answering normally.
 
             So this layer does exactly three things, and every GPU image composes it:
 
-              1. ENSURES no host-coupled driver user-space or `nvidia*` binary is baked. The
-                 target is to install nothing that carries them; `layer-cuda`'s strip is the
-                 current TRANSITIONAL enforcement while the toolkit still comes from a distro
-                 package (opencharly/layer-cuda#39 tracks the driver-free source that retires it).
-                 Measured on Arch/CachyOS: `pacman -S cuda` pulls `opencl-nvidia`
-                 (three driver files), NOT `nvidia-utils` — measure the closure per distro
-                 rather than assuming it.
+              1. ENSURES no host-coupled driver user-space or `nvidia*` binary is baked: it installs
+                 nothing that carries them, and `layer-cuda` installs the toolkit driver-free. A
+                 distro's toolkit package pulls its own driver files (on Arch/CachyOS
+                 `pacman -S cuda` pulls `opencl-nvidia`, three driver files, not `nvidia-utils`),
+                 so the closure is read per distro, never assumed.
               2. PROVES, at build time and again at check time, that none of them remain — including
                  the versioned files, because the CDI create-symlinks hook re-creates each SONAME
                  link from whatever versioned file it finds.
@@ -37,19 +33,15 @@ cdi:
             SONAME (`libGLX_nvidia.so.0`), not a version, so the link the injection creates
             satisfies them — which is why they are part of the contract rather than a violation of
             it.
-        # No `require:` any more. The toolkit used to pull the driver user-space in, so this layer
-        # required `layer-cuda` to run its assertion AFTER the installer. `layer-cuda` now installs the
-        # toolkit driver-free (opencharly/layer-cuda#39 at v2026.329.1939; the vdpau arm's fix is
-        # opencharly/layer-cuda#42 at v2026.329.2022, the tag the build uses), so nothing installs a driver
-        # file and the ordering is no longer load-bearing; the assertion below remains the build-time
-        # proof.
+        # No `require:`: `layer-cuda` installs the toolkit driver-free, so no driver file is
+        # installed ahead of the assertion here and the two layers' order does not matter. The assertion
+        # below is the build-time proof.
         plan:
             # ---------------------------------------------------------------- no removal exists
-            # `layer-cuda` no longer strips: it installs the toolkit DRIVER-FREE at the source
-            # (opencharly/layer-cuda#39, `--assume-installed opencl-nvidia`), so nothing installs a
-            # driver file and this layer has nothing to clean up after. Its job is to PROVE the
-            # result at build time — and to ship the OpenCL ICD file the vendored package used to
-            # provide.
+            # `layer-cuda` installs the toolkit DRIVER-FREE at the source
+            # (`--assume-installed opencl-nvidia`), so this layer has nothing to clean up after.
+            # Its job is to PROVE the result at build time, and to ship the OpenCL ICD file the
+            # vendored toolkit does not carry.
             #
             # What a consumer must do: compose `layer-cuda` when its class needs the toolkit, this
             # layer for the contract, and name the image with a `-cdi` suffix.
@@ -57,13 +49,12 @@ cdi:
             # A `run:` executes in the build container, where no CDI has injected anything, so a
             # match here is unambiguously IMAGE content. A `check:` step may run in a GPU-attached
             # container where the host's identical libraries sit at the same paths, and only
-            # /proc/self/mountinfo could tell them apart (not readable on every venue; measured red
-            # on a CORRECT image for exactly that reason). Enforcement that cannot be fooled lives
-            # here.
+            # /proc/self/mountinfo could tell them apart (not readable on every venue, so such a
+            # check fails a CORRECT image). Enforcement that cannot be fooled lives here.
             # A `run:` rather than a `check:` for two reasons that agree: a candy must carry at least
             # one install-bearing step to be composable at all, and the assertion BELONGS at build
             # time, where it can neither be skipped nor see an injection.
-            - run: provide the OpenCL ICD file the toolkit's vendored driver no longer ships
+            - run: provide the OpenCL ICD file the toolkit's vendored driver does not ship
               id: cdi-opencl-icd
               run_as: root
               command: |
@@ -89,42 +80,31 @@ cdi:
                 # image whose vdpau/xorg driver content survived, which is exactly what the deleted
                 # strip's `rm -rf` lines existed to remove.
                 # ── THE LIBRARY PREDICATE IS THE ONE DEFINITION OF "driver user-space" ─────
-                # The producer (`layer-cuda`) no longer strips: its install is driver-free at the
-                # source (opencharly/layer-cuda#39), so the producer's twin predicate and this
-                # layer's drift control are gone with it. THIS list is the single statement
-                # of the set — the driver user-space a CDI-injected image must never bake — and
-                # nothing installs one any more.
+                # THIS list is the single statement of the set — the driver user-space a
+                # CDI-injected image must never bake. `layer-cuda`'s install is driver-free, so it
+                # keeps no list of its own.
                 #
-                # A PREFIX glob cannot say this set. `libcuda*.so*` — what this step used to use,
-                # the same over-broad pattern layer-cuda#23 fixed in the strip — spans four
-                # libraries: `libcuda.so*` (the driver), `libcudadebugger.so*` (the driver's CUDA
-                # debugger, also in the CDI spec's injected set) and `libcudart*` / `libcudadevrt*`
-                # (the TOOLKIT, which layer-cuda installs and stitches and which MUST survive).
+                # A PREFIX glob cannot say this set. `libcuda*.so*` spans four libraries:
+                # `libcuda.so*` (the driver), `libcudadebugger.so*` (the driver's CUDA debugger,
+                # also in the CDI spec's injected set) and `libcudart*` / `libcudadevrt*` (the
+                # TOOLKIT, which layer-cuda installs and stitches and which MUST survive).
                 # `libcuda.so*` is anchored by the `.`; `libcudadebugger.so*` is listed EXPLICITLY
                 # because it is driver user-space that does not carry the `libcuda.so` stem, so
-                # anchoring alone would leave it behind. Measured against the post-fix layout,
-                # the prefix glob reported `cdi: driver libraries still baked: 3` — counting
-                # libcudart.so, libcudart.so.13, libcudart.so.13.5.37 — and turned every pod
-                # image build red (opencharly/layer-cdi#6).
+                # anchoring alone would leave it behind. A prefix glob counts libcudart.so* as
+                # driver libraries and fails every pod image build.
                 #
-                # `libvdpau_nvidia.so*` is the ONE driver library the producer covers by a TREE
-                # rather than by a pattern (`rm -rf "$d/vdpau"`, once per layout), so this step
-                # counts it in BOTH shapes — the explicit pattern below (a copy that escaped the
-                # tree) and the vdpau tree the loop counts wholesale. Dropping it, as an earlier
-                # round did, was a weakening: the tree loop alone would stop seeing a top-level
-                # copy. Its home on every layout measured is the tree
-                # (`/usr/lib/vdpau/libvdpau_nvidia.so`, `.so.1`, `.so.615.78.08`, and
-                # `/usr/lib64` is a symlink to `lib` on CachyOS —
-                # measured, `stat` gives both paths inode 32:143773 — so the two names are one
+                # `libvdpau_nvidia.so*` sits in a `vdpau` TREE, so this step counts it in BOTH
+                # shapes: the explicit pattern below (a copy outside the tree) and the vdpau tree
+                # the loop counts wholesale; the tree loop alone does not see a top-level copy. Its
+                # home on every layout is the tree (`/usr/lib/vdpau/libvdpau_nvidia.so*`;
+                # `/usr/lib64` is a symlink to `lib` on CachyOS, so the two names are one
                 # directory), and the top-level name cannot false-red: `/usr/lib{,64}/libvdpau.so*`
-                # is Mesa's shim, a DIFFERENT name. It sits outside the `drv=` twin because the
-                # producer does not match it by name at top level, not because it is not driver
-                # user-space.
+                # is Mesa's shim, a DIFFERENT name. It is outside the `drv=` list because it is
+                # matched by the tree, not by name at top level.
                 #
                 # WHICH LAYOUTS this step counts: all three of `/usr/lib`, `/usr/lib32` and
-                # `/usr/lib64`. A single hard-coded `/usr/lib` walk missed `/usr/lib32/vdpau` on a
-                # multilib host (opencharly/layer-cuda#28, opencharly/layer-cdi#12), so the layout
-                # axis is ONE list and all three surfaces derive from it.
+                # `/usr/lib64`. A walk of `/usr/lib` alone misses `/usr/lib32/vdpau` on a multilib
+                # host, so the layout axis is ONE list and all three surfaces derive from it.
                 #
                 # `set -f` is load-bearing. $drv and $vdpau are expanded UNQUOTED — that is how
                 # the -o chains are spliced into the find(1) expression — and without it the shell
@@ -150,7 +130,7 @@ cdi:
                 left=0
                 # SURFACE 1 — the top-level libraries. `find` does not descend a symlinked start
                 # point, so a layout that is a second NAME for one already walked (/usr/lib64 ->
-                # lib on Arch/CachyOS, measured) contributes nothing here; the tree loop below
+                # lib on Arch/CachyOS) contributes nothing here; the tree loop below
                 # skips it explicitly for the same one-inode-once reason.
                 for d in $layouts; do
                   [ -d "$d" ] || continue
@@ -209,11 +189,10 @@ cdi:
                 lib=$(ls /usr/lib/libnvidia-ml.so.1 2>/dev/null || true)
                 [ -n "$lib" ] || { echo "cdi: no libnvidia-ml.so.1 — nothing was injected"; exit 1; }
                 # ASK THE LIBRARY, NOT `nvidia-smi`. The devices-only spec drops the stock spec's
-                # `mounts`, and `nvidia-smi` is one of the binaries those mounts delivered: measured
-                # absent in every GPU image the org deploys (ollama, strata, whisper, comfyui,
-                # immich, qwen3-tts all have python3; none has nvidia-smi). A probe that needs it
-                # fails for the wrong reason. The buffer is 80 bytes because NVML writes the whole
-                # buffer — passing a char** segfaults (measured, rc 139).
+                # `mounts`, and `nvidia-smi` is one of the binaries those mounts deliver, so a GPU
+                # image has python3 but no nvidia-smi, and a probe that needs it fails for the
+                # wrong reason. The buffer is 80 bytes because NVML writes the whole buffer:
+                # passing a char** segfaults.
                 uv=$(python3 - <<'PY'
                 import ctypes
                 n = ctypes.CDLL("libnvidia-ml.so.1")
